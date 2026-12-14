@@ -1,24 +1,103 @@
-### For development you will needed following libraries
-* sudo yum install -y php-devel libssl-dev libffi-dev
-* phpize
-* ./configure
-* make
-* sudo make install
+# ggssl — PHP CSR Decoder
 
-### For deployment
-Loading the PHP Extension php.ini extension=ggssl.so
+PHP-расширение на C с одной функцией `csr_decoder(string $pem): array|false`. Она разбирает CSR в формате PEM через OpenSSL и возвращает массив: `version`, `signature`, `pubkey`, `bits`, поля subject, `attributes`, `san`. При ошибке выдаёт `E_NOTICE` и возвращает `false`.
 
-Check library php -m | grep ggssl
+Расширение собирается только с **OpenSSL 1.0.1.x** (см. «Различие версий» ниже). Если в системе более новый OpenSSL, старый собирается из исходников отдельно и встраивается в `ggssl.so` статически. Системный OpenSSL при этом не меняется.
 
-### Продакшен
-Есть некоторые изменения в зависимости от версий OPENSSL, они касаются не только новых функций но и формата самого  CSR.
-Поэтому для продакшена, библиотека компилировалась на: 
+## Сборка на Debian 12 (bookworm)
+
+### 1. Зависимости
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential php-dev perl wget ca-certificates
+```
+
+Версия `php-dev` должна совпадать с PHP, в который будет загружаться модуль. На Debian 12 это `php8.2-dev`. Пакеты `libssl-dev` и `libffi-dev` не нужны.
+
+### 2. Собрать OpenSSL 1.0.1e
+
+```sh
+cd ~
+wget https://www.openssl.org/source/old/1.0.1/openssl-1.0.1e.tar.gz
+tar xzf openssl-1.0.1e.tar.gz
+cd openssl-1.0.1e
+./config no-shared no-asm -fPIC
+make depend
+make build_crypto
+ls -l ~/openssl-1.0.1e/libcrypto.a
+```
+
+* `no-shared -fPIC` нужны, чтобы получилась статическая `libcrypto.a`, пригодная для встраивания в `.so`.
+* `no-asm` обходит проблемы старого ассемблерного кода с новыми perl и binutils.
+* Если `make build_crypto` завершится ошибкой, выполните просто `make`. Флаг `-j` не используйте.
+* `make install` не нужен: расширение берёт библиотеку прямо из каталога сборки.
+
+### 3. Собрать расширение
+
+```sh
+cd ~/PHP-CSR-Decoder/src
+phpize
+./configure --enable-ggssl --with-openssl-legacy=~/openssl-1.0.1e/libcrypto.a
+make
+```
+
+`--with-openssl-legacy` принимает:
+* полный путь к `libcrypto.a`. Заголовки ищутся рядом с ним, в `include/`, или уровнем выше, в `../include/`;
+* или каталог сборки OpenSSL (`~/openssl-1.0.1e`), или каталог установки, где библиотека лежит в `lib/`.
+
+`~` в начале пути раскрывается. Найденные библиотеку и заголовки `configure` выводит строками `legacy openssl library:` и `legacy openssl headers:`.
+
+Без `--with-openssl-legacy` расширение линкуется с системным OpenSSL. На Debian 12 это OpenSSL 3, и сборка остановится с ошибкой `Open ssl version is too new`.
+
+При повторной сборке сначала выполните `phpize --clean`.
+
+### 4. Проверка
+
+```sh
+ldd modules/ggssl.so
+nm -D modules/ggssl.so | grep ' U ' | grep -E 'X509|PEM|BIO|ASN1'
+strings modules/ggssl.so | grep -m1 'OpenSSL 1.0'
+php -d extension=$HOME/PHP-CSR-Decoder/src/modules/ggssl.so test.php
+```
+
+Что должно получиться:
+* в выводе `ldd` нет `libcrypto`;
+* `nm` ничего не выводит;
+* `strings` выводит `OpenSSL 1.0.1e 11 Feb 2013`;
+* `test.php` печатает разобранный CSR.
+
+В `test.php` есть образцы CSR для разных случаев. Чтобы проверить другой случай, поменяйте переменную в строке `var_dump(csr_decoder($csr))`. Например, `$version_is_null` должен давать `["version"]=> NULL`, а не `false`.
+
+### 5. Установка
+
+```sh
+sudo make install
+echo "extension=ggssl.so" | sudo tee /etc/php/8.2/mods-available/ggssl.ini
+sudo phpenmod ggssl
+php -m | grep ggssl
+```
+
+Если версия PHP не 8.2, поправьте путь `/etc/php/8.2/`. После установки перезапустите `php8.2-fpm` или Apache.
+
+## Частые ошибки
+
+* **`bash: /usr/bin/phpize: No such file or directory`.** Ссылка `/usr/bin/phpize` указывает на несуществующую версию. Поставьте `php8.2-dev` и выполните `sudo update-alternatives --set phpize /usr/bin/phpize8.2` и `sudo update-alternatives --set php-config /usr/bin/php-config8.2`. Другой вариант: запускайте `phpize8.2`, а `configure` вызывайте с `--with-php-config=/usr/bin/php-config8.2`.
+* **`configure: error: libcrypto.a not found ...`.** Проверьте путь командой `ls -l` и убедитесь, что OpenSSL собран с `no-shared`.
+
+## Продакшен (исторически)
+
+Есть некоторые изменения в зависимости от версий OPENSSL, они касаются не только новых функций, но и формата самого CSR.
+Поэтому для продакшена библиотека компилировалась на:
 * centos-6.7
 * openssl-1.0.1e-57.el6.x86_64
 * openssl-devel-1.0.1e-57.el6.x86_64
 * php-5.6.39-1.el6.remi.x86_64
 * php-devel-5.6.39-1.el6.remi.x86_64
 
-### Различие версий 
-* До версии и включительно openssl-1.0.1 в CSR не использовалась версия, в новых же версиях можно получить ошибку **8:d=2  hl=2 l=   0 prim: INTEGER           :BAD INTEGER:[]**
-* В коде используються deprecated методы, но добавлены макросы, что бы использовать в зависимости от версий использовать соответствующие функции 
+Сборка `1.0.1e-57.el6` содержит патчи Red Hat поверх обычного 1.0.1e. Если нужно поведение точно как на CentOS 6, соберите OpenSSL из `openssl-1.0.1e-57.el6.src.rpm` (vault.centos.org).
+
+## Различие версий
+
+* До версии openssl-1.0.1 включительно в CSR не использовалась версия. В новых версиях на таких CSR можно получить ошибку **8:d=2  hl=2 l=   0 prim: INTEGER           :BAD INTEGER:[]**. Для таких CSR расширение возвращает `version => NULL`.
+* В коде используются deprecated-методы и прямой доступ к структурам `X509_REQ`. С OpenSSL 1.1.0 эти структуры закрыты. Поэтому в `ggssl.c` стоит проверка `#if OPENSSL_VERSION_NUMBER > 0x1000115F` → `#error`, которая допускает версии до 1.0.1u включительно.
