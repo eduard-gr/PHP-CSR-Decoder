@@ -1,0 +1,67 @@
+# Builds ggssl.so and attaches it to a GitHub release, so the projects that use the extension
+# download a ready file instead of compiling OpenSSL 1.0.1 and the extension themselves.
+#
+# Started by pushing a version tag:
+#   git tag v1.0.0 && git push origin v1.0.0
+#
+# The release gets, for every PHP version of PHP_VERSIONS below:
+#   ggssl-php<version>-linux-amd64.so          the extension (Ubuntu 24.04, PHP from the PPA ondrej/php, NTS)
+#   ggssl-php<version>-linux-amd64.so.sha256   its checksum; the same checksums are in the release notes
+#
+# A file fits every patch release of its PHP version (8.5.x), but not another minor version:
+# for PHP 8.6 add "8.6" to PHP_VERSIONS and push a new tag.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+# create the release and upload its files; nothing else
+permissions:
+  contents: write
+
+env:
+  # space separated, e.g. "8.5 8.6"
+  PHP_VERSIONS: "8.5"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The Dockerfile of this repository does the whole build and checks the result
+      - name: Build ggssl.so
+        run: |
+          mkdir dist
+          for php in $PHP_VERSIONS; do
+            docker build --build-arg PHP_VERSION="$php" --target artifact --output "type=local,dest=out/$php" .
+            mv "out/$php/ggssl.so" "dist/ggssl-php$php-linux-amd64.so"
+          done
+          cd dist
+          for file in *.so; do
+            sha256sum "$file" > "$file.sha256"
+          done
+          cat *.sha256
+
+      # A second run for the same tag replaces the files of the existing release
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "ggssl.so built from this tag: Ubuntu 24.04, PHP from the PPA ondrej/php (NTS), OpenSSL 1.0.1e linked statically."
+            echo
+            echo "SHA-256:"
+            echo '```'
+            cat dist/*.sha256
+            echo '```'
+          } > notes.md
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" dist/* --clobber

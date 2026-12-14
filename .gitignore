@@ -8,3 +8,7 @@
 !src/test.php
 !Vagrantfile
 CLAUDE.md
+!Dockerfile
+!.github/
+!.github/workflows/
+!.github/workflows/release.yml
